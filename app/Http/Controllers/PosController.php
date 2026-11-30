@@ -653,54 +653,21 @@ class PosController extends Controller
             'restaurant_id' => 'nullable|integer|exists:restaurant_masters,id',
         ]);
 
-        $user = auth()->user();
         $from = $validated['from'];
         $to = $validated['to'];
         $restaurantId = $validated['restaurant_id'] ?? null;
+        $restaurantIds = $this->resolveReportRestaurantIds(
+            $restaurantId ? (int) $restaurantId : null
+        );
 
-        if ($restaurantId) {
-            $this->authorizeRestaurantId((int) $restaurantId);
-        }
-
-        // Limit outlets for non-admin users when restaurant_id is not provided.
-        $allowedOutletIds = null;
-        if (! $restaurantId && $user && ! $user->hasRole('Admin') && ! $user->hasRole('Super Admin')) {
-            $assigned = $user->restaurants()->pluck('restaurant_masters.id')->map(fn($id) => (int) $id)->all();
-            if (count($assigned) > 0) {
-                $allowedOutletIds = $assigned;
-            } else {
-                $deptIds = $user->departments()->pluck('departments.id')->map(fn($id) => (int) $id)->all();
-                if (count($deptIds) > 0) {
-                    $allowedOutletIds = RestaurantMaster::where('is_active', true)
-                        ->where(function ($q) use ($deptIds) {
-                            $q->whereIn('department_id', $deptIds)->orWhereNull('department_id');
-                        })
-                        ->pluck('id')
-                        ->map(fn($id) => (int) $id)
-                        ->all();
-                } else {
-                    $allowedOutletIds = [];
-                }
-            }
-        }
-
-        // Force a specific outlet if none provided and user has access to some
-        if (! $restaurantId) {
-            if ($user && ($user->hasRole('Admin') || $user->hasRole('Super Admin'))) {
-                $restaurantId = RestaurantMaster::where('is_active', true)->first()?->id;
-            } elseif (is_array($allowedOutletIds) && count($allowedOutletIds) > 0) {
-                $restaurantId = $allowedOutletIds[0];
-            }
-        }
-
-        if (! $restaurantId) {
+        if ($restaurantIds === []) {
             return response()->json(['data' => [], 'summary' => null, 'payments' => []]);
         }
 
         // ── 1. Calculate Consolidated Totals for Dashboard ──
         $baseOrdersQ = DB::table('pos_orders')
             ->whereIn('status', ['paid', 'refunded'])
-            ->where('restaurant_id', (int) $restaurantId)
+            ->whereIn('restaurant_id', $restaurantIds)
             ->whereDate('business_date', '>=', $from)
             ->whereDate('business_date', '<=', $to);
 
@@ -726,7 +693,7 @@ class PosController extends Controller
 
         $voidedQ = DB::table('pos_orders')
             ->where('status', 'void')
-            ->where('restaurant_id', (int) $restaurantId)
+            ->whereIn('restaurant_id', $restaurantIds)
             ->where(function ($q) use ($from, $to) {
                 $q->where(function ($bd) use ($from, $to) {
                     $bd->whereNotNull('business_date')
@@ -744,7 +711,7 @@ class PosController extends Controller
 
         $refundsQ = DB::table('pos_order_refunds')
             ->join('pos_orders', 'pos_order_refunds.order_id', '=', 'pos_orders.id')
-            ->where('pos_orders.restaurant_id', (int) $restaurantId)
+            ->whereIn('pos_orders.restaurant_id', $restaurantIds)
             ->where(function ($q) use ($from, $to) {
                 $q->where(function ($bd) use ($from, $to) {
                     $bd->whereDate('pos_order_refunds.business_date', '>=', $from)
@@ -838,7 +805,7 @@ class PosController extends Controller
 
         // ── 3. Paginated Bills for Table ──
         $ordersQ = PosOrder::whereIn('status', ['paid', 'refunded', 'void'])
-            ->where('restaurant_id', (int) $restaurantId)
+            ->whereIn('restaurant_id', $restaurantIds)
             ->where(function ($q) use ($from, $to) {
                 $q->where(function ($paid) use ($from, $to) {
                     $paid->whereIn('status', ['paid', 'refunded'])
@@ -1396,7 +1363,6 @@ class PosController extends Controller
             'group_by' => 'nullable|string|in:line,item,invoice',
         ]);
 
-        $user = auth()->user();
         $from = $validated['from'];
         $to = $validated['to'];
         $page = (int) ($validated['page'] ?? 1);
@@ -1406,40 +1372,11 @@ class PosController extends Controller
             $groupBy = 'line';
         }
 
-        if ($restaurantId) {
-            $this->authorizeRestaurantId((int) $restaurantId);
-        }
+        $restaurantIds = $this->resolveReportRestaurantIds(
+            $restaurantId ? (int) $restaurantId : null
+        );
 
-        $allowedOutletIds = null;
-        if (! $restaurantId && $user && ! $user->hasRole('Admin') && ! $user->hasRole('Super Admin')) {
-            $assigned = $user->restaurants()->pluck('restaurant_masters.id')->map(fn($id) => (int) $id)->all();
-            if (count($assigned) > 0) {
-                $allowedOutletIds = $assigned;
-            } else {
-                $deptIds = $user->departments()->pluck('departments.id')->map(fn($id) => (int) $id)->all();
-                if (count($deptIds) > 0) {
-                    $allowedOutletIds = RestaurantMaster::where('is_active', true)
-                        ->where(function ($q) use ($deptIds) {
-                            $q->whereIn('department_id', $deptIds)->orWhereNull('department_id');
-                        })
-                        ->pluck('id')
-                        ->map(fn($id) => (int) $id)
-                        ->all();
-                } else {
-                    $allowedOutletIds = [];
-                }
-            }
-        }
-
-        if (! $restaurantId) {
-            if ($user && ($user->hasRole('Admin') || $user->hasRole('Super Admin'))) {
-                $restaurantId = RestaurantMaster::where('is_active', true)->first()?->id;
-            } elseif (is_array($allowedOutletIds) && count($allowedOutletIds) > 0) {
-                $restaurantId = $allowedOutletIds[0];
-            }
-        }
-
-        if (! $restaurantId) {
+        if ($restaurantIds === []) {
             $emptyFiling = [
                 'lines_count' => 0,
                 'qty_total' => 0.0,
@@ -1468,8 +1405,7 @@ class PosController extends Controller
             ]);
         }
 
-        $rid = (int) $restaurantId;
-        $base = $this->liquorSalesLinesBaseQuery($rid, $from, $to);
+        $base = $this->liquorSalesLinesBaseQuery($restaurantIds, $from, $to);
 
         $agg = (clone $base)->selectRaw(
             'COUNT(pos_order_items.id) as lines_count,
@@ -1483,7 +1419,7 @@ class PosController extends Controller
         )->first();
 
         $vatFiling = $this->registerStatutoryFilingSummaryFromBase($base);
-        $kgstSummary = app(BarTurnoverTaxService::class)->summary($rid, $from, $to);
+        $kgstSummary = $this->liquorSalesKgstSummary($restaurantIds, $from, $to);
         $summaryBase = [
             'lines_count' => (int) ($agg->lines_count ?? 0),
             'active_lines_count' => (int) ($agg->active_lines_count ?? 0),
@@ -1499,7 +1435,7 @@ class PosController extends Controller
 
         if ($groupBy === 'item' || $groupBy === 'invoice') {
             $perPage = 50;
-            $allRows = $this->liquorSalesBuildAggregatedRows($rid, $from, $to, $groupBy);
+            $allRows = $this->liquorSalesBuildAggregatedRows($restaurantIds, $from, $to, $groupBy);
             $total = count($allRows);
             $lastPage = max(1, (int) ceil($total / $perPage));
             $page = min(max(1, $page), $lastPage);
@@ -1677,18 +1613,19 @@ class PosController extends Controller
             $format = 'csv';
         }
 
-        if (! $restaurantId || ! $this->userCanAccessRestaurant((int) $restaurantId)) {
+        $restaurantIds = $this->resolveReportRestaurantIds(
+            $restaurantId ? (int) $restaurantId : null
+        );
+        if ($restaurantIds === []) {
             abort(403, 'Unauthorized access to this outlet.');
         }
-
-        $this->authorizeRestaurantId((int) $restaurantId);
 
         $groupBy = strtolower((string) $request->query('group_by', 'line'));
         if (! in_array($groupBy, ['line', 'item', 'invoice'], true)) {
             $groupBy = 'line';
         }
 
-        $export = $this->buildLiquorSalesExportData((int) $restaurantId, $from, $to, $groupBy);
+        $export = $this->buildLiquorSalesExportData($restaurantIds, $from, $to, $groupBy);
 
         if ($format === 'pdf') {
             $pdf = Pdf::loadView('reports.liquor_vat_sales', [
@@ -1740,22 +1677,123 @@ class PosController extends Controller
     }
 
     /**
-     * Base query: liquor VAT lines on settled/void bills in date window.
+     * One outlet, or every outlet the user may see when $restaurantId is null.
      *
-     * Includes lines with tax_regime = vat_liquor, and lines where regime was never
-     * backfilled but the menu item (or a combo component) uses inventory_taxes.type = vat.
-     * Active and cancelled (voided) lines are included for a full audit trail.
+     * @return list<int>
      */
-    private function liquorSalesLinesBaseQuery(int $restaurantId, string $from, string $to)
+    private function resolveReportRestaurantIds(?int $restaurantId): array
     {
-        return DB::table('pos_order_items')
+        if ($restaurantId) {
+            $this->authorizeRestaurantId($restaurantId);
+
+            return [$restaurantId];
+        }
+
+        $user = auth()->user();
+        if ($user && ($user->hasRole('Admin') || $user->hasRole('Super Admin'))) {
+            return RestaurantMaster::where('is_active', true)
+                ->orderBy('name')
+                ->pluck('id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+        }
+
+        $assigned = $user?->restaurants()->pluck('restaurant_masters.id')->map(fn ($id) => (int) $id)->all() ?? [];
+        if (count($assigned) > 0) {
+            return $assigned;
+        }
+
+        $deptIds = $user?->departments()->pluck('departments.id')->map(fn ($id) => (int) $id)->all() ?? [];
+        if (count($deptIds) === 0) {
+            return [];
+        }
+
+        return RestaurantMaster::where('is_active', true)
+            ->where(function ($q) use ($deptIds) {
+                $q->whereIn('department_id', $deptIds)->orWhereNull('department_id');
+            })
+            ->orderBy('name')
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+    }
+
+    /**
+     * @param  list<int>  $restaurantIds
+     * @return array<string, mixed>
+     */
+    private function liquorSalesKgstSummary(array $restaurantIds, string $from, string $to): array
+    {
+        $service = app(BarTurnoverTaxService::class);
+        $summary = null;
+        $turnover = 0.0;
+        $lineCount = 0;
+        $billsCount = 0;
+
+        foreach ($restaurantIds as $id) {
+            $one = $service->summary((int) $id, $from, $to);
+            $summary ??= $one;
+            $turnover += (float) $one['bar_turnover'];
+            $lineCount += (int) $one['line_count'];
+            $billsCount += (int) $one['bills_count'];
+        }
+
+        if ($summary === null) {
+            return [
+                'period' => ['from' => $from, 'to' => $to],
+                'bar_turnover' => 0.0,
+                'tot_rate_percent' => KgstBarTotPolicy::TOT_RATE_PERCENT,
+                'tot_liability' => 0.0,
+                'line_count' => 0,
+                'bills_count' => 0,
+                'method' => 'KGST Section 5(2) — 10% on bar foreign liquor turnover',
+                'notes' => [],
+            ];
+        }
+
+        $summary['bar_turnover'] = round($turnover, 2);
+        $summary['tot_liability'] = KgstBarTotPolicy::totLiabilityFromTurnover($turnover);
+        $summary['line_count'] = $lineCount;
+        $summary['bills_count'] = $billsCount;
+
+        return $summary;
+    }
+
+    /**
+     * @param  int|list<int>  $restaurantIds
+     */
+    private function reportOutletLabel(int|array $restaurantIds): object
+    {
+        $ids = array_values(array_map('intval', (array) $restaurantIds));
+        if (count($ids) === 1) {
+            return RestaurantMaster::find($ids[0]) ?? (object) ['name' => 'Outlet'];
+        }
+
+        return (object) ['name' => 'All outlets'];
+    }
+
+    /**
+     * @param  int|list<int>  $restaurantIds
+     */
+    private function liquorSalesLinesBaseQuery(int|array $restaurantIds, string $from, string $to)
+    {
+        $ids = array_values(array_unique(array_map('intval', (array) $restaurantIds)));
+
+        $query = DB::table('pos_order_items')
             ->join('pos_orders', 'pos_order_items.order_id', '=', 'pos_orders.id')
             ->leftJoin('menu_items', 'pos_order_items.menu_item_id', '=', 'menu_items.id')
             ->leftJoin('menu_item_variants', 'pos_order_items.menu_item_variant_id', '=', 'menu_item_variants.id')
             ->leftJoin('combos', 'pos_order_items.combo_id', '=', 'combos.id')
             ->leftJoin('users', 'pos_orders.waiter_id', '=', 'users.id')
-            ->whereIn('pos_order_items.status', ['active', 'cancelled'])
-            ->where('pos_orders.restaurant_id', $restaurantId)
+            ->whereIn('pos_order_items.status', ['active', 'cancelled']);
+
+        if ($ids === []) {
+            $query->whereRaw('0 = 1');
+        } else {
+            $query->whereIn('pos_orders.restaurant_id', $ids);
+        }
+
+        return $query
             ->whereIn('pos_orders.status', ['paid', 'refunded', 'void'])
             ->where(function ($w) {
                 $w->where('pos_order_items.tax_regime', 'vat_liquor')
@@ -1812,7 +1850,6 @@ class PosController extends Controller
             'group_by' => 'nullable|string|in:line,item,invoice',
         ]);
 
-        $user = auth()->user();
         $from = $validated['from'];
         $to = $validated['to'];
         $page = (int) ($validated['page'] ?? 1);
@@ -1822,40 +1859,11 @@ class PosController extends Controller
             $groupBy = 'line';
         }
 
-        if ($restaurantId) {
-            $this->authorizeRestaurantId((int) $restaurantId);
-        }
+        $restaurantIds = $this->resolveReportRestaurantIds(
+            $restaurantId ? (int) $restaurantId : null
+        );
 
-        $allowedOutletIds = null;
-        if (! $restaurantId && $user && ! $user->hasRole('Admin') && ! $user->hasRole('Super Admin')) {
-            $assigned = $user->restaurants()->pluck('restaurant_masters.id')->map(fn($id) => (int) $id)->all();
-            if (count($assigned) > 0) {
-                $allowedOutletIds = $assigned;
-            } else {
-                $deptIds = $user->departments()->pluck('departments.id')->map(fn($id) => (int) $id)->all();
-                if (count($deptIds) > 0) {
-                    $allowedOutletIds = RestaurantMaster::where('is_active', true)
-                        ->where(function ($q) use ($deptIds) {
-                            $q->whereIn('department_id', $deptIds)->orWhereNull('department_id');
-                        })
-                        ->pluck('id')
-                        ->map(fn($id) => (int) $id)
-                        ->all();
-                } else {
-                    $allowedOutletIds = [];
-                }
-            }
-        }
-
-        if (! $restaurantId) {
-            if ($user && ($user->hasRole('Admin') || $user->hasRole('Super Admin'))) {
-                $restaurantId = RestaurantMaster::where('is_active', true)->first()?->id;
-            } elseif (is_array($allowedOutletIds) && count($allowedOutletIds) > 0) {
-                $restaurantId = $allowedOutletIds[0];
-            }
-        }
-
-        if (! $restaurantId) {
+        if ($restaurantIds === []) {
             $emptyFiling = [
                 'lines_count' => 0,
                 'qty_total' => 0.0,
@@ -1884,8 +1892,7 @@ class PosController extends Controller
             ]);
         }
 
-        $rid = (int) $restaurantId;
-        $base = $this->foodSalesLinesBaseQuery($rid, $from, $to);
+        $base = $this->foodSalesLinesBaseQuery($restaurantIds, $from, $to);
 
         $agg = (clone $base)->selectRaw(
             'COUNT(pos_order_items.id) as lines_count,
@@ -1912,7 +1919,7 @@ class PosController extends Controller
 
         if ($groupBy === 'item' || $groupBy === 'invoice') {
             $perPage = 50;
-            $allRows = $this->foodSalesBuildAggregatedRows($rid, $from, $to, $groupBy);
+            $allRows = $this->foodSalesBuildAggregatedRows($restaurantIds, $from, $to, $groupBy);
             $total = count($allRows);
             $lastPage = max(1, (int) ceil($total / $perPage));
             $page = min(max(1, $page), $lastPage);
@@ -2085,18 +2092,19 @@ class PosController extends Controller
             $format = 'csv';
         }
 
-        if (! $restaurantId || ! $this->userCanAccessRestaurant((int) $restaurantId)) {
+        $restaurantIds = $this->resolveReportRestaurantIds(
+            $restaurantId ? (int) $restaurantId : null
+        );
+        if ($restaurantIds === []) {
             abort(403, 'Unauthorized access to this outlet.');
         }
-
-        $this->authorizeRestaurantId((int) $restaurantId);
 
         $groupBy = strtolower((string) $request->query('group_by', 'line'));
         if (! in_array($groupBy, ['line', 'item', 'invoice'], true)) {
             $groupBy = 'line';
         }
 
-        $export = $this->buildFoodSalesExportData((int) $restaurantId, $from, $to, $groupBy);
+        $export = $this->buildFoodSalesExportData($restaurantIds, $from, $to, $groupBy);
 
         if ($format === 'pdf') {
             $pdf = Pdf::loadView('reports.food_gst_sales', [
@@ -2150,7 +2158,10 @@ class PosController extends Controller
     /**
      * @return array{headers: array<int, string>, rows: array<int, array<int, mixed>>, restaurant: RestaurantMaster|null}
      */
-    private function buildFoodSalesExportData(int $restaurantId, string $from, string $to, string $groupBy = 'line'): array
+    /**
+     * @param  int|list<int>  $restaurantId
+     */
+    private function buildFoodSalesExportData(int|array $restaurantId, string $from, string $to, string $groupBy = 'line'): array
     {
         if ($groupBy === 'item') {
             $agg = $this->foodSalesBuildAggregatedRows($restaurantId, $from, $to, 'item');
@@ -2208,7 +2219,7 @@ class PosController extends Controller
             return [
                 'headers' => $headers,
                 'rows' => $outRows,
-                'restaurant' => RestaurantMaster::find($restaurantId),
+                'restaurant' => $this->reportOutletLabel($restaurantId),
             ];
         }
 
@@ -2279,7 +2290,7 @@ class PosController extends Controller
             return [
                 'headers' => $headers,
                 'rows' => $outRows,
-                'restaurant' => RestaurantMaster::find($restaurantId),
+                'restaurant' => $this->reportOutletLabel($restaurantId),
             ];
         }
 
@@ -2430,16 +2441,17 @@ class PosController extends Controller
         return [
             'headers' => $headers,
             'rows' => $outRows,
-            'restaurant' => RestaurantMaster::find($restaurantId),
+            'restaurant' => $this->reportOutletLabel($restaurantId),
         ];
     }
 
     /**
      * Liquor (state VAT) export rows — same shape as food/GST export, VAT labeling.
      *
-     * @return array{headers: array<int, string>, rows: array<int, array<int, mixed>>, restaurant: RestaurantMaster|null}
+     * @param  int|list<int>  $restaurantId
+     * @return array{headers: array<int, string>, rows: array<int, array<int, mixed>>, restaurant: object}
      */
-    private function buildLiquorSalesExportData(int $restaurantId, string $from, string $to, string $groupBy = 'line'): array
+    private function buildLiquorSalesExportData(int|array $restaurantId, string $from, string $to, string $groupBy = 'line'): array
     {
         if ($groupBy === 'item') {
             $agg = $this->liquorSalesBuildAggregatedRows($restaurantId, $from, $to, 'item');
@@ -2491,7 +2503,7 @@ class PosController extends Controller
             return [
                 'headers' => $headers,
                 'rows' => $outRows,
-                'restaurant' => RestaurantMaster::find($restaurantId),
+                'restaurant' => $this->reportOutletLabel($restaurantId),
             ];
         }
 
@@ -2556,7 +2568,7 @@ class PosController extends Controller
             return [
                 'headers' => $headers,
                 'rows' => $outRows,
-                'restaurant' => RestaurantMaster::find($restaurantId),
+                'restaurant' => $this->reportOutletLabel($restaurantId),
             ];
         }
 
@@ -2701,7 +2713,7 @@ class PosController extends Controller
         return [
             'headers' => $headers,
             'rows' => $outRows,
-            'restaurant' => RestaurantMaster::find($restaurantId),
+            'restaurant' => $this->reportOutletLabel($restaurantId),
         ];
     }
 
@@ -2709,16 +2721,28 @@ class PosController extends Controller
      * Base query: GST (food / F&B) lines — not liquor VAT.
      * Active and cancelled (voided) lines are included for a full audit trail.
      */
-    private function foodSalesLinesBaseQuery(int $restaurantId, string $from, string $to)
+    /**
+     * @param  int|list<int>  $restaurantIds
+     */
+    private function foodSalesLinesBaseQuery(int|array $restaurantIds, string $from, string $to)
     {
-        return DB::table('pos_order_items')
+        $ids = array_values(array_unique(array_map('intval', (array) $restaurantIds)));
+
+        $query = DB::table('pos_order_items')
             ->join('pos_orders', 'pos_order_items.order_id', '=', 'pos_orders.id')
             ->leftJoin('menu_items', 'pos_order_items.menu_item_id', '=', 'menu_items.id')
             ->leftJoin('menu_item_variants', 'pos_order_items.menu_item_variant_id', '=', 'menu_item_variants.id')
             ->leftJoin('combos', 'pos_order_items.combo_id', '=', 'combos.id')
             ->leftJoin('users', 'pos_orders.waiter_id', '=', 'users.id')
-            ->whereIn('pos_order_items.status', ['active', 'cancelled'])
-            ->where('pos_orders.restaurant_id', $restaurantId)
+            ->whereIn('pos_order_items.status', ['active', 'cancelled']);
+
+        if ($ids === []) {
+            $query->whereRaw('0 = 1');
+        } else {
+            $query->whereIn('pos_orders.restaurant_id', $ids);
+        }
+
+        return $query
             ->whereIn('pos_orders.status', ['paid', 'refunded', 'void'])
             ->where(function ($w) {
                 $w->where('pos_order_items.tax_regime', 'gst')
@@ -2888,7 +2912,10 @@ class PosController extends Controller
         return $out;
     }
 
-    private function foodSalesBuildAggregatedRows(int $restaurantId, string $from, string $to, string $groupBy): array
+    /**
+     * @param  int|list<int>  $restaurantId
+     */
+    private function foodSalesBuildAggregatedRows(int|array $restaurantId, string $from, string $to, string $groupBy): array
     {
         return $this->registerBuildAggregatedRowsFromBase(
             $this->foodSalesLinesBaseQuery($restaurantId, $from, $to),
@@ -2899,7 +2926,10 @@ class PosController extends Controller
     /**
      * Item- or invoice-wise aggregates for liquor (state VAT) lines — same per-line math as the line register.
      */
-    private function liquorSalesBuildAggregatedRows(int $restaurantId, string $from, string $to, string $groupBy): array
+    /**
+     * @param  int|list<int>  $restaurantId
+     */
+    private function liquorSalesBuildAggregatedRows(int|array $restaurantId, string $from, string $to, string $groupBy): array
     {
         return $this->registerBuildAggregatedRowsFromBase(
             $this->liquorSalesLinesBaseQuery($restaurantId, $from, $to),
@@ -4472,6 +4502,282 @@ class PosController extends Controller
     }
 
     /**
+     * Total pax (covers) by outlet for a business-date range.
+     *
+     * Paid + refunded bills only; voids excluded. Complimentary included in totals and shown separately.
+     */
+    public function paxByOutletReport(Request $request)
+    {
+        $this->checkPermission('report-sales');
+
+        $validated = $request->validate([
+            'from' => 'required|date',
+            'to' => 'required|date|after_or_equal:from',
+            'restaurant_id' => 'nullable|integer|exists:restaurant_masters,id',
+        ]);
+
+        $from = $validated['from'];
+        $to = $validated['to'];
+        $restaurantIds = $this->resolveReportRestaurantIds(
+            isset($validated['restaurant_id']) ? (int) $validated['restaurant_id'] : null
+        );
+
+        if ($restaurantIds === []) {
+            return response()->json([
+                'summary' => [
+                    'bills_count' => 0,
+                    'pax_total' => 0,
+                    'avg_pax' => 0.0,
+                    'complimentary_bills' => 0,
+                    'complimentary_pax' => 0,
+                ],
+                'by_outlet' => [],
+                'by_day' => [],
+            ]);
+        }
+
+        return response()->json($this->buildPaxByOutletData($restaurantIds, $from, $to));
+    }
+
+    /**
+     * Export pax-by-outlet as CSV or Excel (.xlsx).
+     *
+     * @queryParam format csv|xlsx (default csv)
+     */
+    public function paxByOutletExport(Request $request)
+    {
+        $this->checkPermission('report-sales');
+
+        $from = $request->query('from') ?? now()->toDateString();
+        $to = $request->query('to') ?? now()->toDateString();
+        $format = strtolower((string) $request->query('format', 'csv'));
+        if (! in_array($format, ['csv', 'xlsx'], true)) {
+            $format = 'csv';
+        }
+
+        $restaurantId = $request->query('restaurant_id');
+        $restaurantIds = $this->resolveReportRestaurantIds(
+            $restaurantId ? (int) $restaurantId : null
+        );
+        if ($restaurantIds === []) {
+            abort(403, 'Unauthorized access to this outlet.');
+        }
+
+        $payload = $this->buildPaxByOutletData($restaurantIds, $from, $to);
+        $outletLabel = $this->reportOutletLabel($restaurantIds);
+
+        $outletHeaders = ['Outlet', 'Bills', 'Total pax', 'Avg pax', 'Comp bills', 'Comp pax'];
+        $outletRows = [];
+        foreach ($payload['by_outlet'] as $row) {
+            $outletRows[] = [
+                $row['outlet_name'],
+                $row['bills_count'],
+                $row['pax_total'],
+                $row['avg_pax'],
+                $row['complimentary_bills'],
+                $row['complimentary_pax'],
+            ];
+        }
+        $outletRows[] = [
+            'TOTAL',
+            $payload['summary']['bills_count'],
+            $payload['summary']['pax_total'],
+            $payload['summary']['avg_pax'],
+            $payload['summary']['complimentary_bills'],
+            $payload['summary']['complimentary_pax'],
+        ];
+
+        $dayHeaders = ['Date', 'Outlet', 'Bills', 'Total pax', 'Avg pax', 'Comp bills', 'Comp pax'];
+        $dayRows = [];
+        foreach ($payload['by_day'] as $row) {
+            $dayRows[] = [
+                $row['business_date'],
+                $row['outlet_name'],
+                $row['bills_count'],
+                $row['pax_total'],
+                $row['avg_pax'],
+                $row['complimentary_bills'],
+                $row['complimentary_pax'],
+            ];
+        }
+
+        if ($format === 'xlsx') {
+            $spreadsheet = new Spreadsheet;
+            $sheet = $spreadsheet->getActiveSheet();
+            $sheet->setTitle('By outlet');
+            $sheet->fromArray(array_merge(
+                [["Pax by outlet — {$outletLabel->name}"], ["Period: {$from} to {$to}"], []],
+                [$outletHeaders],
+                $outletRows
+            ), null, 'A1');
+
+            $daySheet = $spreadsheet->createSheet();
+            $daySheet->setTitle('By day');
+            $daySheet->fromArray(array_merge(
+                [["Pax by day × outlet — {$outletLabel->name}"], ["Period: {$from} to {$to}"], []],
+                [$dayHeaders],
+                $dayRows
+            ), null, 'A1');
+
+            $fileName = "pax_by_outlet_{$from}_to_{$to}.xlsx";
+
+            return response()->streamDownload(function () use ($spreadsheet) {
+                $writer = new Xlsx($spreadsheet);
+                $writer->save('php://output');
+            }, $fileName, [
+                'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                'Cache-Control' => 'must-revalidate',
+                'Pragma' => 'public',
+            ]);
+        }
+
+        $fileName = "pax_by_outlet_{$from}_to_{$to}.csv";
+        $headers = [
+            'Content-type' => 'text/csv',
+            'Content-Disposition' => "attachment; filename={$fileName}",
+            'Pragma' => 'no-cache',
+            'Cache-Control' => 'must-revalidate, post-check=0, pre-check=0',
+            'Expires' => '0',
+        ];
+
+        $callback = function () use ($outletLabel, $from, $to, $outletHeaders, $outletRows, $dayHeaders, $dayRows) {
+            $file = fopen('php://output', 'w');
+            fputcsv($file, ["Pax by outlet — {$outletLabel->name}"]);
+            fputcsv($file, ["Period: {$from} to {$to}"]);
+            fputcsv($file, []);
+            fputcsv($file, $outletHeaders);
+            foreach ($outletRows as $row) {
+                fputcsv($file, $row);
+            }
+            fputcsv($file, []);
+            fputcsv($file, ['By day × outlet']);
+            fputcsv($file, $dayHeaders);
+            foreach ($dayRows as $row) {
+                fputcsv($file, $row);
+            }
+            fclose($file);
+        };
+
+        return response()->stream($callback, 200, $headers);
+    }
+
+    /**
+     * @param  list<int>  $restaurantIds
+     * @return array{
+     *     summary: array<string, float|int>,
+     *     by_outlet: list<array<string, mixed>>,
+     *     by_day: list<array<string, mixed>>
+     * }
+     */
+    private function buildPaxByOutletData(array $restaurantIds, string $from, string $to): array
+    {
+        $ids = array_values(array_unique(array_map('intval', $restaurantIds)));
+        if ($ids === []) {
+            return [
+                'summary' => [
+                    'bills_count' => 0,
+                    'pax_total' => 0,
+                    'avg_pax' => 0.0,
+                    'complimentary_bills' => 0,
+                    'complimentary_pax' => 0,
+                ],
+                'by_outlet' => [],
+                'by_day' => [],
+            ];
+        }
+
+        $names = RestaurantMaster::query()
+            ->whereIn('id', $ids)
+            ->pluck('name', 'id');
+
+        $base = DB::table('pos_orders')
+            ->whereIn('status', ['paid', 'refunded'])
+            ->whereIn('restaurant_id', $ids)
+            ->whereDate('business_date', '>=', $from)
+            ->whereDate('business_date', '<=', $to);
+
+        $agg = (clone $base)->selectRaw(
+            'COUNT(*) as bills_count,
+            COALESCE(SUM(COALESCE(covers, 0)), 0) as pax_total,
+            COALESCE(SUM(CASE WHEN COALESCE(is_complimentary, 0) = 1 THEN 1 ELSE 0 END), 0) as complimentary_bills,
+            COALESCE(SUM(CASE WHEN COALESCE(is_complimentary, 0) = 1 THEN COALESCE(covers, 0) ELSE 0 END), 0) as complimentary_pax'
+        )->first();
+
+        $bills = (int) ($agg->bills_count ?? 0);
+        $pax = (int) ($agg->pax_total ?? 0);
+        $summary = [
+            'bills_count' => $bills,
+            'pax_total' => $pax,
+            'avg_pax' => $bills > 0 ? round($pax / $bills, 2) : 0.0,
+            'complimentary_bills' => (int) ($agg->complimentary_bills ?? 0),
+            'complimentary_pax' => (int) ($agg->complimentary_pax ?? 0),
+        ];
+
+        $outletRows = (clone $base)
+            ->selectRaw(
+                'restaurant_id,
+                COUNT(*) as bills_count,
+                COALESCE(SUM(COALESCE(covers, 0)), 0) as pax_total,
+                COALESCE(SUM(CASE WHEN COALESCE(is_complimentary, 0) = 1 THEN 1 ELSE 0 END), 0) as complimentary_bills,
+                COALESCE(SUM(CASE WHEN COALESCE(is_complimentary, 0) = 1 THEN COALESCE(covers, 0) ELSE 0 END), 0) as complimentary_pax'
+            )
+            ->groupBy('restaurant_id')
+            ->orderBy('restaurant_id')
+            ->get();
+
+        $byOutlet = $outletRows->map(function ($row) use ($names) {
+            $billsCount = (int) $row->bills_count;
+            $paxTotal = (int) $row->pax_total;
+
+            return [
+                'restaurant_id' => (int) $row->restaurant_id,
+                'outlet_name' => trim((string) ($names[$row->restaurant_id] ?? '')) ?: "Outlet {$row->restaurant_id}",
+                'bills_count' => $billsCount,
+                'pax_total' => $paxTotal,
+                'avg_pax' => $billsCount > 0 ? round($paxTotal / $billsCount, 2) : 0.0,
+                'complimentary_bills' => (int) $row->complimentary_bills,
+                'complimentary_pax' => (int) $row->complimentary_pax,
+            ];
+        })->values()->all();
+
+        $dayRows = (clone $base)
+            ->selectRaw(
+                'business_date,
+                restaurant_id,
+                COUNT(*) as bills_count,
+                COALESCE(SUM(COALESCE(covers, 0)), 0) as pax_total,
+                COALESCE(SUM(CASE WHEN COALESCE(is_complimentary, 0) = 1 THEN 1 ELSE 0 END), 0) as complimentary_bills,
+                COALESCE(SUM(CASE WHEN COALESCE(is_complimentary, 0) = 1 THEN COALESCE(covers, 0) ELSE 0 END), 0) as complimentary_pax'
+            )
+            ->groupBy('business_date', 'restaurant_id')
+            ->orderByDesc('business_date')
+            ->orderBy('restaurant_id')
+            ->get();
+
+        $byDay = $dayRows->map(function ($row) use ($names) {
+            $billsCount = (int) $row->bills_count;
+            $paxTotal = (int) $row->pax_total;
+
+            return [
+                'business_date' => (string) $row->business_date,
+                'restaurant_id' => (int) $row->restaurant_id,
+                'outlet_name' => trim((string) ($names[$row->restaurant_id] ?? '')) ?: "Outlet {$row->restaurant_id}",
+                'bills_count' => $billsCount,
+                'pax_total' => $paxTotal,
+                'avg_pax' => $billsCount > 0 ? round($paxTotal / $billsCount, 2) : 0.0,
+                'complimentary_bills' => (int) $row->complimentary_bills,
+                'complimentary_pax' => (int) $row->complimentary_pax,
+            ];
+        })->values()->all();
+
+        return [
+            'summary' => $summary,
+            'by_outlet' => $byOutlet,
+            'by_day' => $byDay,
+        ];
+    }
+
+    /**
      * Order-type mix: counts and revenue by dine-in / takeaway / delivery / room service / walk-in.
      *
      * Gross = paid + refunded bills on business_date in range (same basis as sales summary).
@@ -5131,14 +5437,17 @@ class PosController extends Controller
         $to = $request->query('to') ?? now()->toDateString();
         $type = $request->query('type', 'csv');
 
-        if (! $restaurantId || ! $this->userCanAccessRestaurant((int) $restaurantId)) {
+        $restaurantIds = $this->resolveReportRestaurantIds(
+            $restaurantId ? (int) $restaurantId : null
+        );
+        if ($restaurantIds === []) {
             abort(403, 'Unauthorized access to this outlet.');
         }
 
-        $restaurant = RestaurantMaster::findOrFail($restaurantId);
+        $restaurant = $this->reportOutletLabel($restaurantIds);
 
         $orders = PosOrder::whereIn('status', ['paid', 'refunded', 'void'])
-            ->where('restaurant_id', (int) $restaurantId)
+            ->whereIn('restaurant_id', $restaurantIds)
             ->where(function ($q) use ($from, $to) {
                 $q->where(function ($paid) use ($from, $to) {
                     $paid->whereIn('status', ['paid', 'refunded'])

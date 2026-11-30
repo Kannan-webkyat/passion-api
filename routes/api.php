@@ -298,6 +298,8 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('reports/liquor-sales/export', [PosController::class, 'liquorSalesExport']);
         Route::get('reports/food-sales', [PosController::class, 'foodSalesReport']);
         Route::get('reports/food-sales/export', [PosController::class, 'foodSalesExport']);
+        Route::get('reports/pax-by-outlet', [PosController::class, 'paxByOutletReport']);
+        Route::get('reports/pax-by-outlet/export', [PosController::class, 'paxByOutletExport']);
         Route::get('reports/order-type-mix/export', [PosController::class, 'orderTypeMixExport']);
         Route::get('reports/order-type-mix', [PosController::class, 'orderTypeMixReport']);
         Route::get('reports/menu-performance/export', [PosController::class, 'menuPerformanceExport']);
