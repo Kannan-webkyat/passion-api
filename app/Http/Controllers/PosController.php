@@ -11378,94 +11378,105 @@ class PosController extends Controller
      */
     private function buildTaxGstSummaryData(int $restaurantId, string $from, string $to): array
     {
-        $orders = PosOrder::query()
+        $ordersQuery = PosOrder::query()
             ->whereIn('status', ['paid', 'refunded'])
             ->where('restaurant_id', $restaurantId)
             ->where('is_complimentary', false)
             ->whereDate('business_date', '>=', $from)
-            ->whereDate('business_date', '<=', $to)
-            ->with([
-                'items' => fn($q) => $q->where('status', 'active')->with(['menuItem.tax', 'combo.menuItems.tax']),
-            ])
-            ->get();
+            ->whereDate('business_date', '<=', $to);
+
+        $billsCount = (clone $ordersQuery)->count();
 
         $gstBuckets = [];
         $vatBuckets = [];
 
-        foreach ($orders as $order) {
-            $activeItems = $order->items;
-            $foodDisc = $this->posFoodOnlyDiscount($activeItems, $order);
-            $discountAmount = $foodDisc['amount'];
-            $discountBase = $foodDisc['base'];
+        // A full month at Champions is thousands of bills. One eager load of
+        // every line blows the PHP time limit and the report returns 500.
+        $ordersQuery
+            ->with([
+                'items' => fn ($q) => $q->where('status', 'active')->with([
+                    'menuItem.tax',
+                    'menuItem.inventoryItem.tax',
+                    'combo.menuItems.tax',
+                    'combo.menuItems.inventoryItem.tax',
+                ]),
+            ])
+            ->chunkById(200, function ($orders) use (&$gstBuckets, &$vatBuckets) {
+                foreach ($orders as $order) {
+                    $activeItems = $order->items;
+                    $foodDisc = $this->posFoodOnlyDiscount($activeItems, $order);
+                    $discountAmount = $foodDisc['amount'];
+                    $discountBase = $foodDisc['base'];
 
-            foreach ($activeItems as $i) {
-                [$lineTax, $lineNet] = $this->posLineTaxAndNetTaxable(
-                    $i,
-                    $order,
-                    $this->posLineDiscountRatio($i, $order, $discountAmount, $discountBase),
-                );
-                $r = round((float) $i->tax_rate, 2);
-                $kind = $this->posLineTaxSupplyKind($i, $order);
+                    foreach ($activeItems as $i) {
+                        [$lineTax, $lineNet] = $this->posLineTaxAndNetTaxable(
+                            $i,
+                            $order,
+                            $this->posLineDiscountRatio($i, $order, $discountAmount, $discountBase),
+                        );
+                        $r = round((float) $i->tax_rate, 2);
+                        $kind = $this->posLineTaxSupplyKind($i, $order);
 
-                if ($order->tax_exempt) {
-                    $label = 'Bill tax exempt';
-                    $r = 0.0;
-                } else {
-                    $label = $this->resolvePosLineTaxLabel($i, $r);
-                }
-
-                // Bar liquor: KGST TOT turnover vs legacy liquor VAT split
-                if ($kind === 'vat') {
-                    $businessDate = $order->business_date?->toDateString();
-                    if (KgstBarTotPolicy::usesBarTurnoverModel($businessDate)) {
-                        $label = KgstBarTotPolicy::BUCKET_LABEL;
-                        $key = 'kgst|'.$label;
-                        $r = KgstBarTotPolicy::TOT_RATE_PERCENT;
-                        if (! isset($vatBuckets[$key])) {
-                            $vatBuckets[$key] = [
-                                'rate' => $r,
-                                'tax_label' => $label,
-                                'taxable_value' => 0.0,
-                                'tax_amount' => 0.0,
-                                'line_count' => 0,
-                            ];
+                        if ($order->tax_exempt) {
+                            $label = 'Bill tax exempt';
+                            $r = 0.0;
+                        } else {
+                            $label = $this->resolvePosLineTaxLabel($i, $r);
                         }
-                        $vatBuckets[$key]['taxable_value'] += $lineNet;
-                        $vatBuckets[$key]['tax_amount'] += KgstBarTotPolicy::totLiabilityFromTurnover($lineNet);
-                        $vatBuckets[$key]['line_count']++;
-                    } else {
-                        $label = 'Liquor VAT @ '.number_format($r, 2).'% (legacy)';
-                        $key = sprintf('%.4f', $r).'|'.$label;
-                        if (! isset($vatBuckets[$key])) {
-                            $vatBuckets[$key] = [
-                                'rate' => $r,
-                                'tax_label' => $label,
-                                'taxable_value' => 0.0,
-                                'tax_amount' => 0.0,
-                                'line_count' => 0,
-                            ];
+
+                        // Bar liquor: KGST TOT turnover vs legacy liquor VAT split
+                        if ($kind === 'vat') {
+                            $businessDate = $order->business_date?->toDateString();
+                            if (KgstBarTotPolicy::usesBarTurnoverModel($businessDate)) {
+                                $label = KgstBarTotPolicy::BUCKET_LABEL;
+                                $key = 'kgst|'.$label;
+                                $r = KgstBarTotPolicy::TOT_RATE_PERCENT;
+                                if (! isset($vatBuckets[$key])) {
+                                    $vatBuckets[$key] = [
+                                        'rate' => $r,
+                                        'tax_label' => $label,
+                                        'taxable_value' => 0.0,
+                                        'tax_amount' => 0.0,
+                                        'line_count' => 0,
+                                    ];
+                                }
+                                $vatBuckets[$key]['taxable_value'] += $lineNet;
+                                $vatBuckets[$key]['tax_amount'] += KgstBarTotPolicy::totLiabilityFromTurnover($lineNet);
+                                $vatBuckets[$key]['line_count']++;
+                            } else {
+                                $label = 'Liquor VAT @ '.number_format($r, 2).'% (legacy)';
+                                $key = sprintf('%.4f', $r).'|'.$label;
+                                if (! isset($vatBuckets[$key])) {
+                                    $vatBuckets[$key] = [
+                                        'rate' => $r,
+                                        'tax_label' => $label,
+                                        'taxable_value' => 0.0,
+                                        'tax_amount' => 0.0,
+                                        'line_count' => 0,
+                                    ];
+                                }
+                                $vatBuckets[$key]['taxable_value'] += $lineNet;
+                                $vatBuckets[$key]['tax_amount'] += $lineTax;
+                                $vatBuckets[$key]['line_count']++;
+                            }
+                        } else {
+                            $key = sprintf('%.4f', $r).'|'.$label;
+                            if (! isset($gstBuckets[$key])) {
+                                $gstBuckets[$key] = [
+                                    'rate' => $r,
+                                    'tax_label' => $label,
+                                    'taxable_value' => 0.0,
+                                    'tax_amount' => 0.0,
+                                    'line_count' => 0,
+                                ];
+                            }
+                            $gstBuckets[$key]['taxable_value'] += $lineNet;
+                            $gstBuckets[$key]['tax_amount'] += $lineTax;
+                            $gstBuckets[$key]['line_count']++;
                         }
-                        $vatBuckets[$key]['taxable_value'] += $lineNet;
-                        $vatBuckets[$key]['tax_amount'] += $lineTax;
-                        $vatBuckets[$key]['line_count']++;
                     }
-                } else {
-                    $key = sprintf('%.4f', $r).'|'.$label;
-                    if (! isset($gstBuckets[$key])) {
-                        $gstBuckets[$key] = [
-                            'rate' => $r,
-                            'tax_label' => $label,
-                            'taxable_value' => 0.0,
-                            'tax_amount' => 0.0,
-                            'line_count' => 0,
-                        ];
-                    }
-                    $gstBuckets[$key]['taxable_value'] += $lineNet;
-                    $gstBuckets[$key]['tax_amount'] += $lineTax;
-                    $gstBuckets[$key]['line_count']++;
                 }
-            }
-        }
+            });
 
         // Merge both buckets with GST first, then VAT
         $buckets = array_merge($gstBuckets, $vatBuckets);
@@ -11490,7 +11501,7 @@ class PosController extends Controller
             'totals' => [
                 'taxable_value' => $totalTaxable,
                 'tax_amount' => $totalTax,
-                'bills_count' => $orders->count(),
+                'bills_count' => $billsCount,
                 'bucket_count' => count($list),
             ],
         ];
