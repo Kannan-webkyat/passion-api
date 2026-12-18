@@ -321,7 +321,7 @@ final class AiosellReservationWriter
             'check_out_at' => $end,
             'booking_unit' => 'day',
             'total_price' => $placed['total'],
-            'payment_status' => 'unpaid',
+            'payment_status' => 'pending',
             'deposit_amount' => 0,
             'status' => 'confirmed',
             'booking_source' => self::channel($payload),
